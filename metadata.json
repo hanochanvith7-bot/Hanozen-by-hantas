@@ -1,0 +1,8 @@
+{
+  "name": "HANOZEN by HANTAS",
+  "description": "Business Decision Intelligence Platform — Where Intelligence Becomes Action. Interactive frontend prototype with demonstration sample data.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
