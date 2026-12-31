@@ -150,6 +150,7 @@ export function RiskRadarPage({
   const retryDeadlineMsRef = useRef<number>(0);
   const attemptIdRef = useRef<number>(0);
   const activeCaseIdRef = useRef<string>(activeCase.id);
+  const aiPanelRef = useRef<HTMLElement | null>(null);
   activeCaseIdRef.current = activeCase.id;
 
   const contextSignature = useMemo(
@@ -158,6 +159,12 @@ export function RiskRadarPage({
   );
   const contextSignatureRef = useRef<string>(contextSignature);
   contextSignatureRef.current = contextSignature;
+
+  useEffect(() => {
+    if (evalState.status === 'loading' || evalState.status === 'error' || evalState.status === 'success') {
+      aiPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [evalState.status]);
 
   const clearRetryTimer = () => {
     if (retryTimerRef.current !== null) {
@@ -221,6 +228,7 @@ export function RiskRadarPage({
       abortControllerRef.current = null;
     }
     inFlightRef.current = false;
+    clearRetryTimer();
     setEvalState({ status: 'idle' });
   };
 
@@ -297,7 +305,14 @@ export function RiskRadarPage({
         });
       } else {
         if (result.code === 'REQUEST_CANCELLED') {
-          setEvalState({ status: 'idle' });
+          setEvalState({
+            status: 'error',
+            error: {
+              ...result,
+              message: 'Risk analysis request was interrupted before completion. Please try again.',
+              retryable: true,
+            },
+          });
           return;
         }
         setEvalState({ status: 'error', error: result });
@@ -305,6 +320,27 @@ export function RiskRadarPage({
           startRetryCountdown(result.retryAfterSeconds);
         }
       }
+    } catch {
+      if (
+        attemptIdRef.current !== attemptId ||
+        activeCaseIdRef.current !== requestedCaseId ||
+        contextSignatureRef.current !== requestedSignature
+      ) {
+        return;
+      }
+      setEvalState({
+        status: 'error',
+        error: {
+          ok: false,
+          status: null,
+          code: 'NETWORK_ERROR',
+          message: 'An unexpected error occurred while requesting risk analysis. Please try again.',
+          requestId: null,
+          retryable: true,
+          retryAfterSeconds: null,
+          details: [],
+        },
+      });
     } finally {
       if (attemptIdRef.current === attemptId) {
         abortControllerRef.current = null;
@@ -1067,8 +1103,9 @@ export function RiskRadarPage({
       {/* AI Risk Analysis Draft Section (Never Auto-Saved or Auto-Added to Register) */}
       {evalState.status === 'loading' && (
         <section
+          ref={aiPanelRef}
           aria-live="polite"
-          className="bg-[#1E293B] border border-[#2563EB]/50 rounded-lg p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+          className="scroll-mt-20 bg-[#1E293B] border border-[#2563EB]/50 rounded-lg p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
         >
           <div className="flex items-start gap-3">
             <Loader2 className="w-5 h-5 text-[#93C5FD] animate-spin shrink-0 mt-0.5" />
@@ -1096,8 +1133,9 @@ export function RiskRadarPage({
 
       {evalState.status === 'error' && (
         <section
+          ref={aiPanelRef}
           role="alert"
-          className="bg-[#1E293B] border border-[#B91C1C]/70 rounded-lg p-6 space-y-4"
+          className="scroll-mt-20 bg-[#1E293B] border border-[#B91C1C]/70 rounded-lg p-6 space-y-4"
         >
           <div className="flex items-start justify-between gap-4">
             <div className="flex items-start gap-3">
@@ -1107,6 +1145,21 @@ export function RiskRadarPage({
                   AI Risk Analysis Unavailable
                 </h2>
                 <p className="mt-1 text-sm text-slate-200">{evalState.error.message}</p>
+                {evalState.error.code === 'GEMINI_NOT_CONFIGURED' && (
+                  <p className="mt-1 text-xs text-amber-300/90">
+                    Ask your administrator to verify server-side AI configuration before retrying.
+                  </p>
+                )}
+                {evalState.error.code === 'AI_SERVICE_ERROR' && !evalState.error.retryable && (
+                  <p className="mt-1 text-xs text-amber-300/90">
+                    The server reported a configuration or schema error. Confirm the server configuration and retry.
+                  </p>
+                )}
+                {evalState.error.code === 'AI_INVALID_OUTPUT' && (
+                  <p className="mt-1 text-xs text-slate-300">
+                    The draft was rejected by grounding or schema safety checks. Retrying may produce a valid draft.
+                  </p>
+                )}
                 <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums text-slate-400">
                   <span>Code: {evalState.error.code}</span>
                   {evalState.error.status !== null && <span>HTTP {evalState.error.status}</span>}
@@ -1116,7 +1169,10 @@ export function RiskRadarPage({
             </div>
             <button
               type="button"
-              onClick={() => setEvalState({ status: 'idle' })}
+              onClick={() => {
+                clearRetryTimer();
+                setEvalState({ status: 'idle' });
+              }}
               className="text-xs text-slate-400 hover:text-[#F8FAFC] cursor-pointer shrink-0"
             >
               Dismiss
@@ -1134,7 +1190,7 @@ export function RiskRadarPage({
             </ul>
           )}
 
-          {evalState.error.retryable && (
+          {evalState.error.code !== 'CLIENT_VALIDATION_FAILED' && (
             <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
@@ -1155,8 +1211,9 @@ export function RiskRadarPage({
 
       {evalState.status === 'success' && (
         <section
+          ref={aiPanelRef}
           aria-labelledby="ai-risk-draft-heading"
-          className="bg-[#1E293B] border border-[#2563EB]/60 rounded-lg overflow-hidden"
+          className="scroll-mt-20 bg-[#1E293B] border border-[#2563EB]/60 rounded-lg overflow-hidden"
         >
           {/* Draft Banner & Metadata */}
           <div className="p-6 bg-[#101827]/70 border-b border-slate-700/70 space-y-4">

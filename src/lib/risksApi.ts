@@ -1210,12 +1210,21 @@ export async function evaluateRisksWithAI(
 
     if (response.ok) {
       if (!isValidRiskSuccessPayload(parsedBody, built.payload)) {
+        const extractedRequestId =
+          isPlainRecord(parsedBody) &&
+          isPlainRecord(parsedBody.analysisMeta) &&
+          isNonEmptyString(parsedBody.analysisMeta.requestId)
+            ? parsedBody.analysisMeta.requestId.trim()
+            : null;
         return {
           ok: false,
           status: response.status,
           code: 'INVALID_SERVER_RESPONSE',
-          message: 'The server returned an unexpected risk analysis format.',
-          requestId: null,
+          message:
+            parsedBody === null
+              ? 'The server returned a non-JSON response for risk analysis.'
+              : 'The server returned an unexpected risk analysis format.',
+          requestId: extractedRequestId,
           retryable: true,
           retryAfterSeconds: null,
           details: [],
@@ -1238,7 +1247,7 @@ export async function evaluateRisksWithAI(
         ? errObj.message.trim()
         : 'The risk analysis request could not be completed.';
       const requestId = isNonEmptyString(errObj.requestId) ? errObj.requestId.trim() : null;
-      const retryable = typeof errObj.retryable === 'boolean' ? errObj.retryable : response.status >= 500;
+      const retryable = typeof errObj.retryable === 'boolean' ? errObj.retryable : response.status >= 500 || response.status === 429;
       return {
         ok: false,
         status: response.status,
@@ -1257,7 +1266,7 @@ export async function evaluateRisksWithAI(
       code: 'INVALID_SERVER_RESPONSE',
       message: `Unexpected server response (HTTP ${response.status}). Confirm the Express backend is running.`,
       requestId: null,
-      retryable: response.status >= 500,
+      retryable: response.status >= 500 || response.status === 429,
       retryAfterSeconds,
       details: [],
     };

@@ -927,11 +927,82 @@ function extractDateTokens(text: string): string[] {
   ];
 }
 
+function extractActiveClausePrefix(text: string, matchIndex: number): string {
+  const rawPrefix = text.slice(Math.max(0, matchIndex - 160), matchIndex).toLowerCase();
+  const hardBoundary = Math.max(
+    rawPrefix.lastIndexOf('.'),
+    rawPrefix.lastIndexOf('!'),
+    rawPrefix.lastIndexOf('?'),
+    rawPrefix.lastIndexOf(';'),
+    rawPrefix.lastIndexOf(':')
+  );
+  let prefix = hardBoundary >= 0 ? rawPrefix.slice(hardBoundary + 1) : rawPrefix;
+
+  const trimmedStart = prefix.trimStart();
+  if (/^(?:although|though|while|whereas|even\s+though|despite|in\s+spite\s+of|without)\b/.test(trimmedStart)) {
+    const commaIdx = trimmedStart.indexOf(',');
+    if (commaIdx >= 0) {
+      prefix = trimmedStart.slice(commaIdx + 1);
+    }
+  }
+
+  const clauseSplitPattern =
+    /(?:,\s*(?:and|but|yet|however|while|whereas|although|though|nevertheless|nonetheless|instead|because|since|so|therefore|thus|only|except|still|already)\b|\b(?:but|however|whereas|although|though)\b)/gi;
+  let lastSplitEnd = -1;
+  let lastSplitWord = '';
+  for (const m of prefix.matchAll(clauseSplitPattern)) {
+    if (m.index !== undefined) {
+      lastSplitEnd = m.index + m[0].length;
+      lastSplitWord = m[0].replace(/^,\s*/, '').toLowerCase();
+    }
+  }
+  if (lastSplitEnd >= 0) {
+    let afterSplit = prefix.slice(lastSplitEnd);
+    if (/^(?:although|though|while|whereas)$/.test(lastSplitWord)) {
+      const subCommaIdx = afterSplit.indexOf(',');
+      if (subCommaIdx >= 0) {
+        afterSplit = afterSplit.slice(subCommaIdx + 1);
+      }
+    }
+    prefix = afterSplit;
+  }
+
+  return prefix;
+}
+
 function isNegatedOrModalBefore(text: string, matchIndex: number): boolean {
-  const prefix = text.slice(Math.max(0, matchIndex - 36), matchIndex).toLowerCase();
-  return /\b(?:not|never|no|without|neither|nor|cannot|can't|won't|would|could|should|might|may|will|can|must|to|whether|if|unless|be|been\s+not|not\s+been|never\s+been|unable\s+to\s+be|need(?:s|ed)?\s+to|required\s+to|help|review)\s+(?:the\s+)?$/.test(
-    prefix
-  ) || /\b(?:has|have|had|was|were|is|are)\s+(?:not|never)(?:\s+been)?\s+(?:independently|externally)?\s*$/.test(prefix);
+  const prefix = extractActiveClausePrefix(text, matchIndex);
+  const directNegation =
+    /\b(?:not|never|no|without|neither|nor|cannot|can't|won't|would|could|should|might|may|will|can|must|to|whether|if|unless|be|being|been\s+not|not\s+been|never\s+been|not\s+yet\s+been|unable\s+to\s+be|need(?:s|ed)?\s+to|required\s+to|help|review)\s+(?:the\s+)?$/.test(
+      prefix
+    ) ||
+    /\b(?:has|have|had|was|were|is|are|remain|remains|remained)\s+(?:not|never)(?:\s+yet)?(?:\s+been)?\s+(?:(?:independently|externally|formally|separately)(?:\s+or\s+(?:independently|externally|formally|separately))?\s+)?$/.test(
+      prefix
+    ) ||
+    /\b(?:not|never|neither)(?:\s+been)?\s+(?:(?:read|opened|reviewed|checked|inspected|audited|verified|validated|confirmed|accessed|provided|available|supplied|externally|independently)\s+)+(?:or|nor)\s+(?:been\s+)?$/.test(
+      prefix
+    );
+  if (directNegation) {
+    return true;
+  }
+
+  const trimmed = prefix.trimStart();
+  const passiveNegatedSubject =
+    /^(?:(?:and|or|also|furthermore|additionally|importantly|note(?:\s+that)?)\s+)?(?:no(?!\s+(?:wonder|doubt|matter)\b)|none(?:\s+of(?:\s+the)?)?|neither(?:\s+of(?:\s+the)?)?)\b([a-z0-9,'"()\-/\s&]{1,120}?)\b(?:was|were|is|are|has\s+been|have\s+been|had\s+been|been|being)\s+(?:(?:independently|externally|formally|separately)(?:\s+or\s+(?:independently|externally|formally|separately))?\s+)?$/.exec(
+      trimmed
+    );
+  if (!passiveNegatedSubject) {
+    return false;
+  }
+  const subjectSpan = passiveNegatedSubject[1] ?? '';
+  if (
+    /\b(?:that|which|who|where|when|but|however|yet|except|although|though|while|whereas|since|because|only|still|already|was|were|is|are|has|have|had|did|does|do|confirmed|verified|audited|validated|showed|indicated|proved|found)\b/.test(
+      subjectSpan
+    )
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function hasAnyUngroundedEvidenceMatch(text: string, patterns: RegExp[], checkNegation = false): boolean {
@@ -1095,6 +1166,11 @@ const NON_PERSON_BUSINESS_WORDS: ReadonlySet<string> = new Set([
   'framework', 'standard', 'standards', 'protocol', 'guidance', 'program', 'initiative',
   'project', 'calendar', 'history', 'studies', 'study', 'channel', 'tier', 'level',
   'phase', 'stage', 'cycle', 'rate', 'margin', 'cost', 'revenue', 'strategy', 'audit',
+  'time', 'times', 'vulnerability', 'vulnerabilities', 'headcount', 'staffing', 'hiring',
+  'capacity', 'dependency', 'dependencies', 'bottleneck', 'disruption', 'shortage',
+  'failure', 'delay', 'delays', 'escalation', 'drift', 'leakage', 'overrun', 'slippage',
+  'issue', 'issues', 'impact', 'exposure', 'horizon', 'limit', 'limits', 'threshold',
+  'thresholds', 'target', 'targets', 'gap', 'gaps', 'execution', 'transition',
 ]);
 
 function hasUnsupportedPersonName(text: string, normCorpus: string): boolean {
@@ -1327,9 +1403,13 @@ export function validateAndAssembleBrainResponse(params: {
     return { ok: false, ruleCodes: ['OUTPUT_TOO_LARGE'] };
   }
 
+  const unfencedRaw = trimmedRaw
+    .replace(/^```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```$/i, '$1')
+    .trim();
+
   let parsed: unknown;
   try {
-    parsed = JSON.parse(trimmedRaw);
+    parsed = JSON.parse(unfencedRaw);
   } catch {
     return { ok: false, ruleCodes: ['INVALID_JSON'] };
   }

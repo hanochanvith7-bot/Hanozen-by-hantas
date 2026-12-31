@@ -47,6 +47,42 @@ export interface BrainInteractionOptions {
 
 export interface BrainInteractionResult {
   output_text?: string | undefined;
+  outputs?: Array<{ type?: string; text?: string }>;
+  steps?: Array<{
+    type?: string;
+    content?: Array<{ type?: string; text?: string }>;
+  }>;
+}
+
+function extractInteractionOutputText(
+  interaction: BrainInteractionResult | null | undefined
+): string | undefined {
+  if (typeof interaction?.output_text === 'string' && interaction.output_text.trim().length > 0) {
+    return interaction.output_text;
+  }
+  if (Array.isArray(interaction?.outputs)) {
+    for (let i = interaction.outputs.length - 1; i >= 0; i -= 1) {
+      const part = interaction.outputs[i];
+      if (part && part.type === 'text' && typeof part.text === 'string' && part.text.trim().length > 0) {
+        return part.text;
+      }
+    }
+  }
+  if (Array.isArray(interaction?.steps)) {
+    for (let i = interaction.steps.length - 1; i >= 0; i -= 1) {
+      const step = interaction.steps[i];
+      if (step && step.type === 'model_output' && Array.isArray(step.content)) {
+        const text = step.content
+          .filter((c) => c && c.type === 'text' && typeof c.text === 'string')
+          .map((c) => c.text)
+          .join('');
+        if (text.trim().length > 0) {
+          return text;
+        }
+      }
+    }
+  }
+  return undefined;
 }
 
 export interface BrainGeminiClientLike {
@@ -289,7 +325,7 @@ function createRateLimiter(maxRequests: number, windowMs: number, now: () => num
       buckets.set(clientKey, active);
       return {
         allowed: false,
-        retryAfterSeconds: Math.ceil(retryAfterMs / 1_000),
+        retryAfterSeconds: Math.min(MAX_RETRY_AFTER_SECONDS, Math.ceil(retryAfterMs / 1_000)),
       };
     }
 
@@ -438,6 +474,11 @@ export function createBrainRouter(deps: BrainRouteDependencies = {}): Router {
     res.on('close', onResponseClose);
 
     try {
+      if (clientDisconnected || res.destroyed || res.writableEnded || req.destroyed || req.aborted) {
+        safeLog({ requestId, code: 'CLIENT_DISCONNECTED', status: 499, reason: 'CLIENT_ABORTED' });
+        return;
+      }
+
       const validation = validateBrainRequest(req.body);
       if (!validation.ok) {
         safeLog({ requestId: validation.requestId, code: 'INVALID_REQUEST', status: 400 });
@@ -547,7 +588,7 @@ export function createBrainRouter(deps: BrainRouteDependencies = {}): Router {
       }
 
       const assembled = validateAndAssembleBrainResponse({
-        rawOutputText: interaction?.output_text,
+        rawOutputText: extractInteractionOutputText(interaction),
         requestId,
         caseId,
         caseCode,

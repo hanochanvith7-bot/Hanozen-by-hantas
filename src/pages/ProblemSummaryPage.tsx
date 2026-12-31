@@ -97,6 +97,13 @@ export function ProblemSummaryPage({
   const retryDeadlineMsRef = useRef<number | null>(null);
   const attemptIdRef = useRef(0);
   const activeCaseIdRef = useRef(activeCase.id);
+  const aiPanelRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (analysisState.status === 'loading' || analysisState.status === 'error' || analysisState.status === 'success') {
+      aiPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [analysisState.status]);
 
   const clearRetryCountdown = () => {
     if (retryTimerRef.current !== null) {
@@ -175,6 +182,7 @@ export function ProblemSummaryPage({
   const handleCancelAnalysis = () => {
     attemptIdRef.current += 1;
     inFlightRef.current = false;
+    clearRetryCountdown();
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
@@ -211,50 +219,99 @@ export function ProblemSummaryPage({
 
     setAnalysisState({ status: 'loading', caseId: requestedCaseId });
 
-    const result = await analyzeBusinessCaseWithBrain(activeCase, {
-      signal: controller.signal,
-      prepared,
-    });
+    try {
+      const result = await analyzeBusinessCaseWithBrain(activeCase, {
+        signal: controller.signal,
+        prepared,
+      });
 
-    if (
-      attemptId !== attemptIdRef.current ||
-      requestedCaseId !== activeCaseIdRef.current
-    ) {
-      return;
-    }
+      if (
+        attemptId !== attemptIdRef.current ||
+        requestedCaseId !== activeCaseIdRef.current
+      ) {
+        return;
+      }
 
-    inFlightRef.current = false;
-    abortControllerRef.current = null;
+      if (result.ok) {
+        if (result.data.analysisMeta.caseId !== requestedCaseId) {
+          setAnalysisState({
+            status: 'error',
+            caseId: requestedCaseId,
+            error: {
+              ok: false,
+              status: 200,
+              code: 'INVALID_SERVER_RESPONSE',
+              message: 'Returned analysis did not match the active business case.',
+              requestId: result.data.analysisMeta.requestId,
+              retryable: true,
+              retryAfterSeconds: null,
+              details: [],
+            },
+            omittedStakeholdersCount,
+          });
+          return;
+        }
+        setAnalysisState({
+          status: 'success',
+          caseId: requestedCaseId,
+          data: result.data,
+          omittedStakeholdersCount: result.omittedStakeholdersCount,
+        });
+        return;
+      }
 
-    if (result.ok) {
-      if (result.data.analysisMeta.caseId !== requestedCaseId) {
-        setAnalysisState({ status: 'idle' });
+      if (result.code === 'REQUEST_CANCELLED') {
+        setAnalysisState({
+          status: 'error',
+          caseId: requestedCaseId,
+          error: {
+            ...result,
+            message: 'Analysis request was interrupted before completion. Please try again.',
+            retryable: true,
+          },
+          omittedStakeholdersCount,
+        });
+        return;
+      }
+
+      if (result.retryable && result.retryAfterSeconds !== null && result.retryAfterSeconds > 0) {
+        startRetryCountdown(result.retryAfterSeconds);
+      }
+
+      setAnalysisState({
+        status: 'error',
+        caseId: requestedCaseId,
+        error: result,
+        omittedStakeholdersCount,
+      });
+    } catch {
+      if (
+        attemptId !== attemptIdRef.current ||
+        requestedCaseId !== activeCaseIdRef.current
+      ) {
         return;
       }
       setAnalysisState({
-        status: 'success',
+        status: 'error',
         caseId: requestedCaseId,
-        data: result.data,
-        omittedStakeholdersCount: result.omittedStakeholdersCount,
+        error: {
+          ok: false,
+          status: null,
+          code: 'NETWORK_ERROR',
+          message: 'An unexpected error occurred while requesting brief analysis. Please try again.',
+          requestId: null,
+          retryable: true,
+          retryAfterSeconds: null,
+          details: [],
+        },
+        omittedStakeholdersCount,
       });
-      return;
+    } finally {
+      if (attemptId === attemptIdRef.current) {
+        inFlightRef.current = false;
+        abortControllerRef.current = null;
+      }
     }
-
-    if (result.code === 'REQUEST_CANCELLED') {
-      setAnalysisState({ status: 'idle' });
-      return;
-    }
-
-    if (result.retryable && result.retryAfterSeconds !== null && result.retryAfterSeconds > 0) {
-      startRetryCountdown(result.retryAfterSeconds);
-    }
-
-    setAnalysisState({
-      status: 'error',
-      caseId: requestedCaseId,
-      error: result,
-      omittedStakeholdersCount,
-    });
   };
 
   const isAnalyzeDisabled =
@@ -329,6 +386,11 @@ export function ProblemSummaryPage({
               <>
                 <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.75} />
                 Analyzing…
+              </>
+            ) : retryRemainingSeconds > 0 ? (
+              <>
+                <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.75} />
+                Retry in {retryRemainingSeconds}s
               </>
             ) : (
               <>
@@ -556,8 +618,9 @@ export function ProblemSummaryPage({
       {/* Temporary Unapproved Analysis Draft (Component State Only — Never Auto-Saved) */}
       {analysisState.status === 'loading' && analysisState.caseId === activeCase.id && (
         <section
+          ref={aiPanelRef}
           aria-live="polite"
-          className="bg-[#1E293B] border border-slate-700/70 rounded-lg p-6 flex items-center justify-between gap-4"
+          className="scroll-mt-20 bg-[#1E293B] border border-slate-700/70 rounded-lg p-6 flex items-center justify-between gap-4"
         >
           <div className="flex items-center gap-3 text-sm text-slate-200">
             <Loader2 className="w-4 h-4 animate-spin text-slate-300 shrink-0" />
@@ -575,8 +638,9 @@ export function ProblemSummaryPage({
 
       {analysisState.status === 'error' && analysisState.caseId === activeCase.id && (
         <section
+          ref={aiPanelRef}
           role="alert"
-          className="bg-[#B91C1C]/15 border border-[#B91C1C]/70 rounded-lg p-5 space-y-3"
+          className="scroll-mt-20 bg-[#B91C1C]/15 border border-[#B91C1C]/70 rounded-lg p-5 space-y-3"
         >
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
@@ -586,6 +650,16 @@ export function ProblemSummaryPage({
               <p className="text-sm text-slate-200">
                 {analysisState.error.message}
               </p>
+              {analysisState.error.code === 'GEMINI_NOT_CONFIGURED' && (
+                <p className="text-xs text-amber-300/90">
+                  Ask your administrator to verify server-side AI configuration before retrying.
+                </p>
+              )}
+              {analysisState.error.code === 'AI_INVALID_OUTPUT' && (
+                <p className="text-xs text-slate-300">
+                  The draft was rejected by grounding or schema safety checks. Retrying may produce a valid draft.
+                </p>
+              )}
               {retryRemainingSeconds > 0 ? (
                 <p className="text-xs text-slate-300">
                   Retry available in {retryRemainingSeconds} second{retryRemainingSeconds === 1 ? '' : 's'}.
@@ -597,11 +671,11 @@ export function ProblemSummaryPage({
                   </p>
                 )
               )}
-              {analysisState.error.requestId && (
-                <p className="text-xs font-mono text-slate-400">
-                  Request ID: {analysisState.error.requestId}
-                </p>
-              )}
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono text-slate-400">
+                <span>Code: {analysisState.error.code}</span>
+                {analysisState.error.status !== null && <span>HTTP {analysisState.error.status}</span>}
+                {analysisState.error.requestId && <span>Request ID: {analysisState.error.requestId}</span>}
+              </div>
               {analysisState.omittedStakeholdersCount > 0 && (
                 <p className="text-xs text-amber-300">
                   {formatOmittedStakeholderNotice(analysisState.omittedStakeholdersCount)}
@@ -609,7 +683,7 @@ export function ProblemSummaryPage({
               )}
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              {analysisState.error.retryable && (
+              {analysisState.error.code !== 'CLIENT_VALIDATION_FAILED' && (
                 <button
                   type="button"
                   onClick={handleAnalyzeBrief}
@@ -647,8 +721,9 @@ export function ProblemSummaryPage({
 
       {analysisState.status === 'success' && analysisState.caseId === activeCase.id && (
         <section
+          ref={aiPanelRef}
           aria-label="Unapproved analysis draft"
-          className="bg-[#1E293B] border border-slate-600 rounded-lg divide-y divide-slate-700/60"
+          className="scroll-mt-20 bg-[#1E293B] border border-slate-600 rounded-lg divide-y divide-slate-700/60"
         >
           <div className="p-6 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
             <div className="space-y-1.5">

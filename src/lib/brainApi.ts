@@ -1017,12 +1017,22 @@ export async function analyzeBusinessCaseWithBrain(
 
     if (response.ok) {
       if (!isValidSuccessPayload(parsedBody, built.payload.caseId)) {
+        const extractedRequestId =
+          isPlainRecord(parsedBody) &&
+          isPlainRecord(parsedBody.analysisMeta) &&
+          typeof parsedBody.analysisMeta.requestId === 'string' &&
+          parsedBody.analysisMeta.requestId.trim().length > 0
+            ? parsedBody.analysisMeta.requestId.trim()
+            : null;
         return {
           ok: false,
           status: response.status,
           code: 'INVALID_SERVER_RESPONSE',
-          message: 'The server returned an unexpected analysis format.',
-          requestId: null,
+          message:
+            parsedBody === null
+              ? 'The server returned a non-JSON response for analysis.'
+              : 'The server returned an unexpected analysis format.',
+          requestId: extractedRequestId,
           retryable: true,
           retryAfterSeconds: null,
           details: [],
@@ -1049,7 +1059,7 @@ export async function analyzeBusinessCaseWithBrain(
         typeof errObj.requestId === 'string' && errObj.requestId.trim().length > 0
           ? errObj.requestId.trim()
           : null;
-      const retryable = typeof errObj.retryable === 'boolean' ? errObj.retryable : response.status >= 500;
+      const retryable = typeof errObj.retryable === 'boolean' ? errObj.retryable : response.status >= 500 || response.status === 429;
       const details = parseDetails(errObj.details);
 
       return {
@@ -1070,7 +1080,7 @@ export async function analyzeBusinessCaseWithBrain(
       code: 'INVALID_SERVER_RESPONSE',
       message: `Unexpected server response (HTTP ${response.status}). Confirm the Express backend is running.`,
       requestId: null,
-      retryable: response.status >= 500,
+      retryable: response.status >= 500 || response.status === 429,
       retryAfterSeconds,
       details: [],
     };

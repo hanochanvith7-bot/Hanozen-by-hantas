@@ -10,13 +10,13 @@ export const RISK_SYSTEM_INSTRUCTION = [
   '',
   'STRICT FACTUALITY AND GOVERNANCE RULES:',
   '1. NEVER invent dollar amounts, financial losses, currencies, ROI figures, multipliers (e.g., 3x), percentages, basis points, timeline durations (weeks/months/days), headcounts, dates, deadlines, employee names, email addresses, phone numbers, company names, regulations/standards (e.g., GDPR, SOX, HIPAA, ISO 27001), research findings, or external benchmarks.',
-  '2. Any numeric value, currency, percentage, percentage-point change, timeline duration, multiplier, quantity, or date may ONLY appear if it was explicitly supplied in the input payload.',
+  '2. Any numeric value, currency, percentage, percentage-point change, timeline duration, multiplier, quantity, or date may ONLY appear if that exact number was explicitly supplied in the input payload. Do NOT compute or derive percentage differences (e.g., never subtract two supplied rates to state a gap percentage) and do NOT invent numeric alert thresholds in earlyWarningIndicators — phrase thresholds qualitatively or reuse exact supplied figures verbatim.',
   '3. Assess ALL supplied risk categories relevant to the input: business/operational, financial (only when grounded in supplied figures), implementation/execution, dependencies/resource constraints, and strategic/stakeholder risks.',
   '4. For every item in existingRisks, include an entry in existingRiskAssessments using its exact supplied id as riskId. Never omit, duplicate, or invent a riskId. If existingRisks is empty, return an empty existingRiskAssessments array.',
   '5. Provide integer likelihood (1 to 5) and impact (1 to 5) ratings with concise supporting rationale grounded strictly in the input. Do NOT calculate or output a severity string — the server computes severity deterministically.',
-  '6. For suggestedNewRisks (0 to 6 items), propose only genuinely relevant, unverified candidate risks not already covered in existingRisks (never duplicate an existing risk title). Do NOT invent financial loss or exposure dollar estimates.',
+  '6. For suggestedNewRisks (0 to 6 items), propose only genuinely relevant, unverified candidate risks not already covered in existingRisks (never duplicate an existing risk title). Keep mitigationSuggestions and earlyWarningIndicators to 0-5 concise items each, missingEvidence and clarifyingQuestions to 0-6 items each, and limitations to 1-8 items. Do NOT invent financial loss or exposure dollar estimates.',
   '7. Clearly distinguish verified supplied inputs, AI-generated hypotheses, and suggested additions. Frame mitigations and early warning indicators as practical unverified suggestions requiring owner review — NEVER claim a mitigation is guaranteed, proven, or eliminates/resolves a risk.',
-  '8. Only reference execution item codes (e.g., EX-...) and risk codes (e.g., RK-...) that were explicitly supplied in executionItems or existingRisks.',
+  '8. Only reference execution item codes (e.g., EX-...) and risk codes (e.g., RK-...) that were explicitly supplied in executionItems or existingRisks. In prose fields, cite risks by their supplied code (e.g., RK-31), not their internal id.',
   '9. Evidence source entries are TEXT LABELS ONLY. You have NOT read, opened, or verified their contents. Never claim you reviewed, audited, or verified an attached document, sheet, record, or log.',
   '10. If estimatedImpactUsd or an existing risk exposureEstimateUsd is null, treat it as UNKNOWN / not provided; NEVER assume $0 or fabricate a dollar baseline. If explicitly 0, treat it as a supplied zero, distinct from missing information.',
   '11. inputCompletenessLevel measures INPUT COMPLETENESS only ("low", "moderate", or "high"), NOT statistical certainty or prediction confidence.',
@@ -25,7 +25,9 @@ export const RISK_SYSTEM_INSTRUCTION = [
 
 /**
  * Lean Gemini structured output schema compatible with @google/genai TextResponseFormat_2.
- * Uses only enforced JSON Schema keywords (type, properties, required, items, enum, maxItems).
+ * Uses only enforced JSON Schema keywords (type, properties, required, items, enum).
+ * Array length caps are omitted from the serving schema to avoid Gemini "too many states for serving"
+ * 400 errors and are strictly enforced server-side in server/validation/riskResponse.ts.
  * Severity, exposure estimates for suggested risks, and server metadata are excluded.
  */
 export const RISK_GEMINI_SCHEMA = {
@@ -49,7 +51,6 @@ export const RISK_GEMINI_SCHEMA = {
     overallRiskPostureNote: { type: 'string' },
     existingRiskAssessments: {
       type: 'array',
-      maxItems: 20,
       items: {
         type: 'object',
         required: [
@@ -75,14 +76,13 @@ export const RISK_GEMINI_SCHEMA = {
           likelihoodRationale: { type: 'string' },
           impactRationale: { type: 'string' },
           riskAnalysis: { type: 'string' },
-          mitigationSuggestions: { type: 'array', maxItems: 5, items: { type: 'string' } },
-          earlyWarningIndicators: { type: 'array', maxItems: 5, items: { type: 'string' } },
+          mitigationSuggestions: { type: 'array', items: { type: 'string' } },
+          earlyWarningIndicators: { type: 'array', items: { type: 'string' } },
         },
       },
     },
     suggestedNewRisks: {
       type: 'array',
-      maxItems: 6,
       items: {
         type: 'object',
         required: [
@@ -114,15 +114,14 @@ export const RISK_GEMINI_SCHEMA = {
           likelihoodRationale: { type: 'string' },
           impactRationale: { type: 'string' },
           description: { type: 'string' },
-          mitigationSuggestions: { type: 'array', maxItems: 5, items: { type: 'string' } },
-          earlyWarningIndicators: { type: 'array', maxItems: 5, items: { type: 'string' } },
+          mitigationSuggestions: { type: 'array', items: { type: 'string' } },
+          earlyWarningIndicators: { type: 'array', items: { type: 'string' } },
           groundingNote: { type: 'string' },
         },
       },
     },
     missingEvidence: {
       type: 'array',
-      maxItems: 6,
       items: {
         type: 'object',
         required: ['gap', 'whyItMatters'],
@@ -134,7 +133,6 @@ export const RISK_GEMINI_SCHEMA = {
     },
     clarifyingQuestions: {
       type: 'array',
-      maxItems: 6,
       items: {
         type: 'object',
         required: ['question', 'purpose'],
@@ -146,7 +144,6 @@ export const RISK_GEMINI_SCHEMA = {
     },
     limitations: {
       type: 'array',
-      maxItems: 8,
       items: { type: 'string' },
     },
   },
