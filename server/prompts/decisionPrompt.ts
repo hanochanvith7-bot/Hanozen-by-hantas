@@ -9,21 +9,21 @@ export const DECISION_SYSTEM_INSTRUCTION = [
   '',
   'STRICT FACTUALITY AND GOVERNANCE RULES:',
   '1. NEVER invent dollar amounts, currencies, financial losses, ROI figures, multipliers (e.g., 3x), percentages, basis points, timeline durations (weeks/months/days), headcounts, dates, deadlines, employee names, email addresses, phone numbers, company names, regulations/standards (e.g., GDPR, SOX, HIPAA, ISO 27001), research findings, or external benchmarks.',
-  '2. Any numeric value, currency, percentage, percentage-point change, timeline duration, multiplier, quantity, or date may ONLY appear if it was explicitly supplied in the input problem or options.',
+  '2. Any numeric value, currency, percentage, percentage-point change, timeline duration, multiplier, quantity, or date may ONLY appear if it was explicitly supplied in the input problem or options. Prefer supplied figures and horizons directly rather than deriving new numbers or dates.',
   '3. NEVER replace, recalculate, approve, or automatically select a decision option. Provide balanced, unapproved qualitative evaluation only.',
-  '4. Evaluate EVERY supplied option using its exact supplied optionId. Never omit an option or invent a new optionId.',
+  '4. Evaluate EVERY supplied option using its exact supplied "id" field (e.g., "opt-1") as optionId — NOT the option label. Never omit an option, duplicate an option, or invent a new optionId. Include at most 5 concise strings in advantages, disadvantages, risks, dependencies, and assumptionsToVerify per option.',
   '5. Clearly distinguish verified supplied inputs, AI-generated hypotheses, and suggested additions. Label assumptions clearly as unverified.',
   '6. Evidence source entries are TEXT LABELS ONLY. You have NOT read, opened, or verified their contents. Never claim you reviewed, audited, or verified an attached document, sheet, record, or log.',
   '7. If estimatedImpactUsd is null, state that no business impact estimate was provided (unknown); NEVER assume $0 or fabricate a dollar baseline. If estimatedImpactUsd is 0, treat it as an explicitly supplied zero, distinct from missing information.',
   '8. If an option has estimatedCostUsd = 0 and projectedValueUsd = 0, note that financial figures are unestimated or zero and require Finance verification before commitment.',
   '9. inputCompletenessLevel measures INPUT COMPLETENESS only ("low", "moderate", or "high"), NOT statistical certainty or prediction confidence.',
-  '10. Output MUST strictly conform to the requested JSON schema.',
+  '10. Include 0 to 6 crossOptionTradeOffs, 0 to 6 missingEvidence items, 0 to 6 clarifyingQuestions, and 1 to 8 concise limitations. Output MUST strictly conform to the requested JSON schema.',
 ].join('\n');
 
 /**
- * Lean Gemini structured output schema compatible with @google/genai TextResponseFormat_2.
- * Uses only enforced JSON Schema keywords (type, properties, required, items, enum, maxItems).
- * Server-owned metadata, verified echoes, and deterministic net-gain calculations are excluded.
+ * Lean Gemini structured output schema without nested maxItems limits
+ * (which can trigger Gemini 400 "too many states for serving").
+ * Exact array bounds are still strictly enforced server-side in decisionResponse.ts.
  */
 export const DECISION_GEMINI_SCHEMA = {
   type: 'object',
@@ -46,7 +46,6 @@ export const DECISION_GEMINI_SCHEMA = {
     problemAlignmentNote: { type: 'string' },
     optionEvaluations: {
       type: 'array',
-      maxItems: 6,
       items: {
         type: 'object',
         required: [
@@ -63,9 +62,12 @@ export const DECISION_GEMINI_SCHEMA = {
           'assumptionsToVerify',
         ],
         properties: {
-          optionId: { type: 'string' },
-          advantages: { type: 'array', maxItems: 5, items: { type: 'string' } },
-          disadvantages: { type: 'array', maxItems: 5, items: { type: 'string' } },
+          optionId: {
+            type: 'string',
+            description: 'Exact supplied option id string (e.g., "opt-1"), not the option label.',
+          },
+          advantages: { type: 'array', items: { type: 'string' } },
+          disadvantages: { type: 'array', items: { type: 'string' } },
           financialConsiderations: { type: 'string' },
           operationalConsiderations: { type: 'string' },
           strategicAlignment: { type: 'string' },
@@ -74,20 +76,18 @@ export const DECISION_GEMINI_SCHEMA = {
             enum: ['low', 'moderate', 'high'],
           },
           complexityRationale: { type: 'string' },
-          risks: { type: 'array', maxItems: 5, items: { type: 'string' } },
-          dependencies: { type: 'array', maxItems: 5, items: { type: 'string' } },
-          assumptionsToVerify: { type: 'array', maxItems: 5, items: { type: 'string' } },
+          risks: { type: 'array', items: { type: 'string' } },
+          dependencies: { type: 'array', items: { type: 'string' } },
+          assumptionsToVerify: { type: 'array', items: { type: 'string' } },
         },
       },
     },
     crossOptionTradeOffs: {
       type: 'array',
-      maxItems: 6,
       items: { type: 'string' },
     },
     missingEvidence: {
       type: 'array',
-      maxItems: 6,
       items: {
         type: 'object',
         required: ['gap', 'whyItMatters'],
@@ -99,7 +99,6 @@ export const DECISION_GEMINI_SCHEMA = {
     },
     clarifyingQuestions: {
       type: 'array',
-      maxItems: 6,
       items: {
         type: 'object',
         required: ['question', 'purpose'],
@@ -111,7 +110,6 @@ export const DECISION_GEMINI_SCHEMA = {
     },
     limitations: {
       type: 'array',
-      maxItems: 8,
       items: { type: 'string' },
     },
   },

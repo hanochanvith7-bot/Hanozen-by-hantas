@@ -539,6 +539,51 @@ function buildDecisionGroundingCorpus(problem: BrainProblemInput, options: Decis
   const multipliers = new Set<string>(extractMultipliers(corpus));
   const dateTokens = extractDateTokens(corpus).map((d) => d.toLowerCase().replace(/\s+/g, ' ').trim());
   const dates = new Set<string>(dateTokens);
+
+  // Expand supplied quarter ranges (e.g. "Q1-Q2 2027") into individual grounded quarters ("q1 2027", "q2 2027").
+  for (const qRange of corpus.matchAll(/\bQ([1-4])\s*-\s*Q([1-4])\s*((?:['’]?\d{2,4}|FY\s*\d{2,4}))\b/gi)) {
+    const startQ = Number(qRange[1]);
+    const endQ = Number(qRange[2]);
+    const yearSuffix = qRange[3].toLowerCase().replace(/\s+/g, ' ').trim();
+    if (startQ <= endQ) {
+      for (let q = startQ; q <= endQ; q += 1) {
+        dates.add(`q${q} ${yearSuffix}`);
+      }
+    }
+  }
+
+  // Expand supplied ISO YYYY-MM-DD dates into matching calendar month/day representations.
+  const MONTH_NAMES: Array<[string, string[]]> = [
+    ['january', ['jan']],
+    ['february', ['feb']],
+    ['march', ['mar']],
+    ['april', ['apr']],
+    ['may', []],
+    ['june', ['jun']],
+    ['july', ['jul']],
+    ['august', ['aug']],
+    ['september', ['sep', 'sept']],
+    ['october', ['oct']],
+    ['november', ['nov']],
+    ['december', ['dec']],
+  ];
+  for (const isoMatch of corpus.matchAll(/\b((?:19|20)\d{2})-(\d{2})-(\d{2})\b/g)) {
+    const year = isoMatch[1];
+    const monthNum = Number(isoMatch[2]);
+    const dayNum = Number(isoMatch[3]);
+    if (monthNum >= 1 && monthNum <= 12 && dayNum >= 1 && dayNum <= 31) {
+      const [fullMonth, abbrevs] = MONTH_NAMES[monthNum - 1];
+      for (const mName of [fullMonth, ...abbrevs]) {
+        dates.add(`${mName} ${year}`);
+        dates.add(`${mName}. ${year}`);
+        dates.add(`${mName} ${dayNum}, ${year}`);
+        dates.add(`${mName}. ${dayNum}, ${year}`);
+        dates.add(`${mName} ${dayNum} ${year}`);
+        dates.add(`${mName}. ${dayNum} ${year}`);
+      }
+    }
+  }
+
   // Extract bare years strictly from clean date tokens (never from "$2,027" or ticket counts)
   const bareYears = new Set<string>();
   for (const tok of dateTokens) {
@@ -720,9 +765,17 @@ export function validateAndAssembleDecisionResponse(params: {
     return { ok: false, ruleCodes: ['OUTPUT_TOO_LARGE'] };
   }
 
+  let jsonText = trimmed;
+  if (jsonText.startsWith('```')) {
+    const fenced = jsonText.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+    if (fenced) {
+      jsonText = fenced[1].trim();
+    }
+  }
+
   let parsed: unknown;
   try {
-    parsed = JSON.parse(trimmed);
+    parsed = JSON.parse(jsonText);
   } catch {
     return { ok: false, ruleCodes: ['INVALID_JSON'] };
   }
@@ -765,6 +818,12 @@ export function validateAndAssembleDecisionResponse(params: {
 
   // optionEvaluations: must evaluate EVERY supplied option exactly once
   const optionMap = new Map(options.map((o) => [o.id, o]));
+  const optionByLowerId = new Map(options.map((o) => [o.id.trim().toLowerCase(), o]));
+  const optionByLabel = new Map<string, DecisionOptionInput | null>();
+  for (const opt of options) {
+    const labelKey = opt.label.trim().toLowerCase();
+    optionByLabel.set(labelKey, optionByLabel.has(labelKey) ? null : opt);
+  }
   const optionEvaluations: DecisionOptionEvaluation[] = [];
   const seenOptionIds = new Set<string>();
 
@@ -776,17 +835,21 @@ export function validateAndAssembleDecisionResponse(params: {
         rules.push('INVALID_OPTION_EVALUATION_ITEM');
         break;
       }
-      if (typeof entry.optionId !== 'string' || !optionMap.has(entry.optionId)) {
+      const rawOptionRef = typeof entry.optionId === 'string' ? entry.optionId.trim() : '';
+      const supplied =
+        optionMap.get(rawOptionRef) ??
+        optionByLowerId.get(rawOptionRef.toLowerCase()) ??
+        optionByLabel.get(rawOptionRef.toLowerCase()) ??
+        null;
+      if (!supplied) {
         rules.push('UNKNOWN_OPTION_ID');
         break;
       }
-      if (seenOptionIds.has(entry.optionId)) {
+      if (seenOptionIds.has(supplied.id)) {
         rules.push('DUPLICATE_OPTION_EVALUATION');
         break;
       }
-      seenOptionIds.add(entry.optionId);
-
-      const supplied = optionMap.get(entry.optionId)!;
+      seenOptionIds.add(supplied.id);
       const advantages = validateStringList(entry.advantages, ARRAY_LIMITS.optionList, STRING_LIMITS.item, 'INVALID_ADVANTAGES', rules);
       const disadvantages = validateStringList(entry.disadvantages, ARRAY_LIMITS.optionList, STRING_LIMITS.item, 'INVALID_DISADVANTAGES', rules);
       const financialConsiderations = validateRequiredText(entry.financialConsiderations, STRING_LIMITS.explanation, 'INVALID_FINANCIAL_CONSIDERATIONS', rules);

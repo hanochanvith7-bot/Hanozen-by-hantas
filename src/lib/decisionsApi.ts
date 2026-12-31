@@ -977,12 +977,21 @@ export async function evaluateDecisionsWithAI(
 
     if (response.ok) {
       if (!isValidDecisionSuccessPayload(parsedBody, built.payload)) {
+        const maybeRequestId =
+          isPlainRecord(parsedBody) &&
+          isPlainRecord(parsedBody.analysisMeta) &&
+          isNonEmptyString(parsedBody.analysisMeta.requestId)
+            ? parsedBody.analysisMeta.requestId.trim()
+            : null;
         return {
           ok: false,
           status: response.status,
           code: 'INVALID_SERVER_RESPONSE',
-          message: 'The server returned an unexpected decision evaluation format.',
-          requestId: null,
+          message:
+            parsedBody === null
+              ? 'The server returned a non-JSON response. Please confirm the HANOZEN backend is running and try again.'
+              : 'The server returned an unexpected decision evaluation format that did not match the active workspace context.',
+          requestId: maybeRequestId,
           retryable: true,
           retryAfterSeconds: null,
           details: [],
@@ -1022,9 +1031,9 @@ export async function evaluateDecisionsWithAI(
       ok: false,
       status: response.status,
       code: 'INVALID_SERVER_RESPONSE',
-      message: `Unexpected server response (HTTP ${response.status}). Confirm the Express backend is running.`,
+      message: `Unexpected server response (HTTP ${response.status}). Confirm the Express backend is running and try again.`,
       requestId: null,
-      retryable: response.status >= 500,
+      retryable: response.status >= 500 || response.status === 429,
       retryAfterSeconds,
       details: [],
     };

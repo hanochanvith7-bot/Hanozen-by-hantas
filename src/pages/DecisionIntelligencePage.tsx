@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { ArrowRight, Check, Sparkles, Loader2, RotateCcw, X, AlertTriangle } from 'lucide-react';
 import { BusinessCase, DecisionOption, PageId } from '../types/hanozen';
 import {
@@ -36,6 +36,33 @@ function complexityBadgeClasses(level: 'low' | 'moderate' | 'high'): string {
   return 'text-emerald-300 bg-emerald-500/15 border-emerald-500/40';
 }
 
+function getDecisionErrorGuidance(error: DecisionApiResultFailure): string {
+  switch (error.code) {
+    case 'GEMINI_NOT_CONFIGURED':
+      return 'Check that GEMINI_API_KEY is configured on the server and GEMINI_BRAIN_MODEL is unset or set to a supported model (gemini-3.5-flash-lite, gemini-helium, or gemini-4-hydrogen).';
+    case 'AI_INVALID_OUTPUT':
+      return 'The AI evaluation did not pass strict grounding or schema checks. Try running the evaluation again.';
+    case 'AI_RATE_LIMITED':
+    case 'RATE_LIMITED':
+      return 'Too many evaluation requests were sent in a short window. Wait for the countdown to finish and retry.';
+    case 'AI_TIMEOUT':
+    case 'CLIENT_TIMEOUT':
+      return 'The server or AI model took longer than expected to respond. Wait a moment and try again.';
+    case 'NETWORK_ERROR':
+      return 'Unable to reach the HANOZEN backend endpoint. Confirm the server is running and your connection is active.';
+    case 'CLIENT_VALIDATION_FAILED':
+    case 'INVALID_REQUEST':
+      return 'Review the highlighted decision options or business case fields before re-running the evaluation.';
+    case 'REQUEST_CANCELLED':
+      return 'The evaluation request did not finish cleanly. Click Retry Evaluation to run it again.';
+    case 'INVALID_SERVER_RESPONSE':
+      return 'The server returned an unreadable or mismatched response payload. Confirm the backend is healthy and retry.';
+    case 'AI_SERVICE_ERROR':
+    default:
+      return 'The AI service encountered an error processing this request. Review server configuration or try again in a moment.';
+  }
+}
+
 interface DecisionIntelligencePageProps {
   activeCase: BusinessCase;
   options: DecisionOption[];
@@ -70,6 +97,7 @@ export function DecisionIntelligencePage({
   const retryDeadlineMsRef = useRef<number>(0);
   const attemptIdRef = useRef<number>(0);
   const activeCaseIdRef = useRef<string>(activeCase.id);
+  const aiPanelRef = useRef<HTMLDivElement | null>(null);
 
   activeCaseIdRef.current = activeCase.id;
 
@@ -104,7 +132,10 @@ export function DecisionIntelligencePage({
     setRationale(activeCase.decisionRationale || '');
   }, [activeCase.id, activeCase.selectedOptionId, activeCase.decisionRationale, options]);
 
-  const contextSignature = buildDecisionContextSignature(activeCase, options);
+  const contextSignature = useMemo(
+    () => buildDecisionContextSignature(activeCase, options),
+    [activeCase, options]
+  );
   const contextSignatureRef = useRef<string>(contextSignature);
   contextSignatureRef.current = contextSignature;
 
@@ -118,6 +149,18 @@ export function DecisionIntelligencePage({
     clearRetryTimer();
     setEvalState({ status: 'idle' });
   }, [contextSignature]);
+
+  useEffect(() => {
+    if (evalState.status === 'success' || evalState.status === 'error') {
+      const el = aiPanelRef.current;
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        if (rect.top < 72 || rect.top > window.innerHeight - 100) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }
+    }
+  }, [evalState.status]);
 
   useEffect(() => {
     return () => {
@@ -141,6 +184,7 @@ export function DecisionIntelligencePage({
       abortControllerRef.current = null;
     }
     inFlightRef.current = false;
+    clearRetryTimer();
     setEvalState({ status: 'idle' });
   };
 
@@ -216,7 +260,15 @@ export function DecisionIntelligencePage({
         });
       } else {
         if (result.code === 'REQUEST_CANCELLED') {
-          setEvalState({ status: 'idle' });
+          setEvalState({
+            status: 'error',
+            error: {
+              ...result,
+              message:
+                'The AI decision evaluation request was interrupted before completion. Please try again.',
+              retryable: true,
+            },
+          });
           return;
         }
         setEvalState({ status: 'error', error: result });
@@ -224,6 +276,28 @@ export function DecisionIntelligencePage({
           startRetryCountdown(result.retryAfterSeconds);
         }
       }
+    } catch {
+      if (
+        attemptIdRef.current !== attemptId ||
+        activeCaseIdRef.current !== requestedCaseId ||
+        contextSignatureRef.current !== requestedSignature
+      ) {
+        return;
+      }
+      setEvalState({
+        status: 'error',
+        error: {
+          ok: false,
+          status: null,
+          code: 'NETWORK_ERROR',
+          message:
+            'An unexpected error interrupted decision evaluation. Confirm the server is running and try again.',
+          requestId: null,
+          retryable: true,
+          retryAfterSeconds: null,
+          details: [],
+        },
+      });
     } finally {
       if (attemptIdRef.current === attemptId) {
         abortControllerRef.current = null;
@@ -657,98 +731,102 @@ export function DecisionIntelligencePage({
       )}
 
       {/* AI Decision Evaluation Draft Section (Never Auto-Saved or Auto-Confirmed) */}
-      {evalState.status === 'loading' && (
-        <section
-          aria-live="polite"
-          className="bg-[#1E293B] border border-[#2563EB]/50 rounded-lg p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-        >
-          <div className="flex items-start gap-3">
-            <Loader2 className="w-5 h-5 text-[#93C5FD] animate-spin shrink-0 mt-0.5" />
-            <div>
-              <h2 className="font-display text-base font-semibold text-[#F8FAFC]">
-                Running AI Option Evaluation Draft…
-              </h2>
-              <p className="mt-1 text-xs text-slate-300 leading-relaxed">
-                Evaluating {options.length} scenarios against your submitted problem brief on the server.
-                Output will be displayed as an unapproved advisory draft only and will not modify or confirm your decision.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={handleCancelEvaluation}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#101827] hover:bg-slate-800 border border-slate-600 text-slate-200 rounded-md cursor-pointer shrink-0"
+      <div ref={aiPanelRef} className="scroll-mt-20 space-y-6">
+        {evalState.status === 'loading' && (
+          <section
+            aria-live="polite"
+            className="bg-[#1E293B] border border-[#2563EB]/50 rounded-lg p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
           >
-            <X className="w-3.5 h-3.5" />
-            Cancel Evaluation
-          </button>
-        </section>
-      )}
-
-      {evalState.status === 'error' && (
-        <section
-          role="alert"
-          className="bg-[#1E293B] border border-[#B91C1C]/70 rounded-lg p-6 space-y-4"
-        >
-          <div className="flex items-start justify-between gap-4">
             <div className="flex items-start gap-3">
-              <AlertTriangle className="w-5 h-5 text-[#FCA5A5] shrink-0 mt-0.5" />
+              <Loader2 className="w-5 h-5 text-[#93C5FD] animate-spin shrink-0 mt-0.5" />
               <div>
                 <h2 className="font-display text-base font-semibold text-[#F8FAFC]">
-                  AI Decision Evaluation Unavailable
+                  Running AI Option Evaluation Draft…
                 </h2>
-                <p className="mt-1 text-sm text-slate-200">{evalState.error.message}</p>
-                <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums text-slate-400">
-                  <span>Code: {evalState.error.code}</span>
-                  {evalState.error.status !== null && <span>HTTP {evalState.error.status}</span>}
-                  {evalState.error.requestId && <span>Request ID: {evalState.error.requestId}</span>}
-                </div>
+                <p className="mt-1 text-xs text-slate-300 leading-relaxed">
+                  Evaluating {options.length} scenarios against your submitted problem brief on the server.
+                  Output will be displayed as an unapproved advisory draft only and will not modify or confirm your decision.
+                </p>
               </div>
             </div>
             <button
               type="button"
-              onClick={() => setEvalState({ status: 'idle' })}
-              className="text-xs text-slate-400 hover:text-[#F8FAFC] cursor-pointer shrink-0"
+              onClick={handleCancelEvaluation}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#101827] hover:bg-slate-800 border border-slate-600 text-slate-200 rounded-md cursor-pointer shrink-0"
             >
-              Dismiss
+              <X className="w-3.5 h-3.5" />
+              Cancel Evaluation
             </button>
-          </div>
+          </section>
+        )}
 
-          {evalState.error.details.length > 0 && (
-            <ul className="bg-[#101827] border border-slate-700/70 rounded-md p-3.5 space-y-1.5 text-xs text-slate-300">
-              {evalState.error.details.map((issue, idx) => (
-                <li key={`${issue.field}-${idx}`}>
-                  <span className="font-mono text-[#FCA5A5]">{issue.field}:</span>{' '}
-                  {issue.message}
-                </li>
-              ))}
-            </ul>
-          )}
-
-          {evalState.error.retryable && (
-            <div className="flex flex-wrap items-center gap-3">
+        {evalState.status === 'error' && (
+          <section
+            role="alert"
+            className="bg-[#1E293B] border border-[#B91C1C]/70 rounded-lg p-6 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="w-5 h-5 text-[#FCA5A5] shrink-0 mt-0.5" />
+                <div>
+                  <h2 className="font-display text-base font-semibold text-[#F8FAFC]">
+                    AI Decision Evaluation Unavailable
+                  </h2>
+                  <p className="mt-1 text-sm text-slate-200">{evalState.error.message}</p>
+                  <p className="mt-1.5 text-xs text-slate-300 leading-relaxed">
+                    {getDecisionErrorGuidance(evalState.error)}
+                  </p>
+                  <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums text-slate-400">
+                    <span>Code: {evalState.error.code}</span>
+                    {evalState.error.status !== null && <span>HTTP {evalState.error.status}</span>}
+                    {evalState.error.requestId && <span>Request ID: {evalState.error.requestId}</span>}
+                  </div>
+                </div>
+              </div>
               <button
                 type="button"
-                onClick={handleEvaluateWithAI}
-                disabled={retryRemainingSeconds > 0}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#2563EB] hover:bg-[#1D4ED8] disabled:bg-slate-700 disabled:text-slate-400 disabled:cursor-not-allowed text-[#F8FAFC] rounded-md cursor-pointer"
+                onClick={() => setEvalState({ status: 'idle' })}
+                className="text-xs text-slate-400 hover:text-[#F8FAFC] cursor-pointer shrink-0"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                {retryRemainingSeconds > 0 ? `Retry (${retryRemainingSeconds}s)` : 'Retry Evaluation'}
+                Dismiss
               </button>
-              <span className="text-[11px] text-slate-400">
-                No fallback or synthetic AI output has been generated.
-              </span>
             </div>
-          )}
-        </section>
-      )}
 
-      {evalState.status === 'success' && (
-        <section
-          aria-labelledby="ai-decision-draft-heading"
-          className="bg-[#1E293B] border border-[#2563EB]/60 rounded-lg overflow-hidden"
-        >
+            {evalState.error.details.length > 0 && (
+              <ul className="bg-[#101827] border border-slate-700/70 rounded-md p-3.5 space-y-1.5 text-xs text-slate-300">
+                {evalState.error.details.map((issue, idx) => (
+                  <li key={`${issue.field}-${idx}`}>
+                    <span className="font-mono text-[#FCA5A5]">{issue.field}:</span>{' '}
+                    {issue.message}
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {evalState.error.code !== 'CLIENT_VALIDATION_FAILED' && (
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleEvaluateWithAI}
+                  disabled={retryRemainingSeconds > 0}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#2563EB] hover:bg-[#1D4ED8] disabled:bg-slate-700 disabled:text-slate-400 disabled:cursor-not-allowed text-[#F8FAFC] rounded-md cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  {retryRemainingSeconds > 0 ? `Retry (${retryRemainingSeconds}s)` : 'Retry Evaluation'}
+                </button>
+                <span className="text-[11px] text-slate-400">
+                  No fallback or synthetic AI output has been generated.
+                </span>
+              </div>
+            )}
+          </section>
+        )}
+
+        {evalState.status === 'success' && (
+          <section
+            aria-labelledby="ai-decision-draft-heading"
+            className="bg-[#1E293B] border border-[#2563EB]/60 rounded-lg overflow-hidden"
+          >
           {/* Draft Banner & Metadata */}
           <div className="p-6 bg-[#101827]/70 border-b border-slate-700/70 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
@@ -1099,9 +1177,10 @@ export function DecisionIntelligencePage({
                 ))}
               </ul>
             </div>
-          </div>
-        </section>
-      )}
+            </div>
+          </section>
+        )}
+      </div>
     </div>
   );
 }
