@@ -38,8 +38,56 @@ export interface ExecutionGeminiClientLike {
     create(
       params: ExecutionInteractionParams,
       options?: { timeout_ms: number; signal: AbortSignal }
-    ): Promise<{ output_text?: string | undefined }>;
+    ): Promise<{
+      output_text?: string | undefined;
+      outputs?: Array<{ type?: string; text?: string }>;
+      steps?: Array<{
+        type?: string;
+        content?: Array<{ type?: string; text?: string }>;
+      }>;
+    }>;
   };
+}
+
+function extractInteractionOutputText(
+  interaction:
+    | {
+        output_text?: string | undefined;
+        outputs?: Array<{ type?: string; text?: string }>;
+        steps?: Array<{
+          type?: string;
+          content?: Array<{ type?: string; text?: string }>;
+        }>;
+      }
+    | null
+    | undefined
+): string | undefined {
+  if (typeof interaction?.output_text === 'string' && interaction.output_text.trim().length > 0) {
+    return interaction.output_text;
+  }
+  if (Array.isArray(interaction?.outputs)) {
+    for (let i = interaction.outputs.length - 1; i >= 0; i -= 1) {
+      const part = interaction.outputs[i];
+      if (part && part.type === 'text' && typeof part.text === 'string' && part.text.trim().length > 0) {
+        return part.text;
+      }
+    }
+  }
+  if (Array.isArray(interaction?.steps)) {
+    for (let i = interaction.steps.length - 1; i >= 0; i -= 1) {
+      const step = interaction.steps[i];
+      if (step && step.type === 'model_output' && Array.isArray(step.content)) {
+        const text = step.content
+          .filter((c) => c && c.type === 'text' && typeof c.text === 'string')
+          .map((c) => c.text)
+          .join('');
+        if (text.trim().length > 0) {
+          return text;
+        }
+      }
+    }
+  }
+  return interaction?.output_text;
 }
 
 export interface ExecutionRouteDependencies {
@@ -439,7 +487,7 @@ export function createExecutionRouter(deps: ExecutionRouteDependencies = {}): Ro
       }
 
       const assembled = validateAndAssembleExecutionResponse({
-        rawOutputText: interaction?.output_text,
+        rawOutputText: extractInteractionOutputText(interaction),
         requestId,
         caseId,
         caseCode,

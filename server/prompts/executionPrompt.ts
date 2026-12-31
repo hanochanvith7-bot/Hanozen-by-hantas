@@ -13,19 +13,24 @@ export const EXECUTION_SYSTEM_INSTRUCTION = [
   '',
   'STRICT FACTUALITY AND GOVERNANCE RULES:',
   '1. NEVER invent dollar amounts, currencies, ROI figures, multipliers (e.g., 3x), percentages, basis points, timeline durations (weeks/months/days), headcounts, quantities, dates, deadlines, employee names, email addresses, phone numbers, company names, regulations/standards (e.g., GDPR, SOX, HIPAA, ISO 27001), research findings, or external benchmarks.',
-  '2. Any numeric value, currency, percentage, duration, multiplier, quantity, or date may ONLY appear if it was explicitly supplied in the input payload.',
+  '2. Any numeric value, currency, percentage, duration, multiplier, quantity, or date may ONLY appear if it was explicitly supplied in the input payload (use supplied progress percentages directly rather than calculating remaining percentages).',
   '3. Analyze execution progress and task status, dependencies and sequencing, missing or unclear task information, blockers and implementation gaps, expected outcomes versus execution progress, and potential schedule or operational risks.',
-  '4. For every item in executionItems, include an entry in taskAssessments using its exact supplied id as executionItemId. Never omit, duplicate, or invent an executionItemId. If executionItems is empty, return an empty taskAssessments array.',
+  '4. For every item in executionItems, include an entry in taskAssessments using its exact supplied "id" field (e.g., "ex-1") as executionItemId — NOT the "EX-..." display code. Never omit, duplicate, or invent an executionItemId. If executionItems is empty, return an empty taskAssessments array. Include at most 5 concise strings in clarityGaps per task.',
   '5. Only reference execution item codes (e.g., EX-...) and risk codes (e.g., RK-...) that were explicitly supplied in executionItems or existingRisks.',
-  '6. For dependencyObservations.affectedCodes and blockersAndGaps.relatedCodes, include only exact supplied EX-... or RK-... codes.',
+  '6. Include up to 8 dependencyObservations and up to 8 blockersAndGaps. For affectedCodes and relatedCodes, include at most 10 exact supplied EX-... or RK-... codes (at least 1 code when executionItems is non-empty).',
   '7. For suggestedNextActions (0 to 6 items), propose only practical, unverified candidate tasks not already present in executionItems (never duplicate an existing task title). Frame all suggestions as optional drafts requiring owner review.',
   '8. NEVER claim a task is guaranteed to finish on time, proven to succeed, or has already been completed/resolved unless its supplied status is Completed.',
   '9. Evidence source entries are TEXT LABELS ONLY. You have NOT read, opened, or verified their contents. Never claim you reviewed, audited, or verified an attached document, log, sheet, or record.',
   '10. If estimatedImpactUsd or a risk exposureEstimateUsd is null, treat it as UNKNOWN / not provided; NEVER assume $0. If explicitly 0, treat it as a supplied zero, distinct from missing information.',
   '11. inputCompletenessLevel measures INPUT COMPLETENESS only ("low", "moderate", or "high"), NOT statistical certainty or delivery confidence.',
-  '12. NEVER approve, auto-create, auto-complete, edit, or delete execution tasks. Output MUST strictly conform to the requested JSON schema.',
+  '12. Include 0 to 6 missingEvidence items, 0 to 6 clarifyingQuestions, and 1 to 8 concise limitations. NEVER approve, auto-create, auto-complete, edit, or delete execution tasks. Output MUST strictly conform to the requested JSON schema.',
 ].join('\n');
 
+/**
+ * Lean Gemini structured output schema without nested maxItems limits
+ * (which trigger Gemini 400 "too many states for serving").
+ * Exact array bounds are still strictly enforced server-side in executionResponse.ts.
+ */
 export const EXECUTION_GEMINI_SCHEMA = {
   type: 'object',
   required: [
@@ -49,7 +54,6 @@ export const EXECUTION_GEMINI_SCHEMA = {
     executionSummaryNote: { type: 'string' },
     taskAssessments: {
       type: 'array',
-      maxItems: 20,
       items: {
         type: 'object',
         required: [
@@ -61,13 +65,16 @@ export const EXECUTION_GEMINI_SCHEMA = {
           'suggestedAdjustment',
         ],
         properties: {
-          executionItemId: { type: 'string' },
+          executionItemId: {
+            type: 'string',
+            description: 'Exact supplied item id string (e.g., "ex-1"), not the EX-... display code.',
+          },
           outcomeAlignmentAssessment: {
             type: 'string',
             enum: ['aligned', 'partial', 'at_risk', 'unclear'],
           },
           progressVsOutcomeNote: { type: 'string' },
-          clarityGaps: { type: 'array', maxItems: 5, items: { type: 'string' } },
+          clarityGaps: { type: 'array', items: { type: 'string' } },
           blockerOrRiskNote: { type: 'string' },
           suggestedAdjustment: { type: 'string' },
         },
@@ -75,20 +82,18 @@ export const EXECUTION_GEMINI_SCHEMA = {
     },
     dependencyObservations: {
       type: 'array',
-      maxItems: 8,
       items: {
         type: 'object',
         required: ['observation', 'affectedCodes', 'sequencingNote'],
         properties: {
           observation: { type: 'string' },
-          affectedCodes: { type: 'array', maxItems: 10, items: { type: 'string' } },
+          affectedCodes: { type: 'array', items: { type: 'string' } },
           sequencingNote: { type: 'string' },
         },
       },
     },
     blockersAndGaps: {
       type: 'array',
-      maxItems: 8,
       items: {
         type: 'object',
         required: ['area', 'severity', 'description', 'relatedCodes'],
@@ -102,13 +107,12 @@ export const EXECUTION_GEMINI_SCHEMA = {
             enum: ['High', 'Moderate', 'Low'],
           },
           description: { type: 'string' },
-          relatedCodes: { type: 'array', maxItems: 10, items: { type: 'string' } },
+          relatedCodes: { type: 'array', items: { type: 'string' } },
         },
       },
     },
     suggestedNextActions: {
       type: 'array',
-      maxItems: 6,
       items: {
         type: 'object',
         required: [
@@ -136,7 +140,6 @@ export const EXECUTION_GEMINI_SCHEMA = {
     },
     missingEvidence: {
       type: 'array',
-      maxItems: 6,
       items: {
         type: 'object',
         required: ['gap', 'whyItMatters'],
@@ -148,7 +151,6 @@ export const EXECUTION_GEMINI_SCHEMA = {
     },
     clarifyingQuestions: {
       type: 'array',
-      maxItems: 6,
       items: {
         type: 'object',
         required: ['question', 'purpose'],
@@ -160,7 +162,6 @@ export const EXECUTION_GEMINI_SCHEMA = {
     },
     limitations: {
       type: 'array',
-      maxItems: 8,
       items: { type: 'string' },
     },
   },

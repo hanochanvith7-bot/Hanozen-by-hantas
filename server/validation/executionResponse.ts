@@ -489,19 +489,31 @@ function extractCurrencyMentions(text: string): CurrencyMention[] {
   return mentions;
 }
 
-function extractPercents(text: string): string[] {
-  const out: string[] = [];
+interface PercentMention {
+  key: string;
+  numValue: number;
+  index: number;
+}
+
+function extractPercentMentions(text: string): PercentMention[] {
+  const out: PercentMention[] = [];
   for (const m of text.matchAll(/(-?\d+(?:\.\d+)?)\s*(?:%|percent\b|pct\b)/gi)) {
     const n = Number(m[1]);
-    if (Number.isFinite(n)) out.push(`pct:${canonicalNumberKey(n)}`);
+    if (Number.isFinite(n)) {
+      out.push({ key: `pct:${canonicalNumberKey(n)}`, numValue: n, index: m.index ?? 0 });
+    }
   }
   for (const m of text.matchAll(/(-?\d+(?:\.\d+)?)\s*(?:percentage\s+points?|pp)\b/gi)) {
     const n = Number(m[1]);
-    if (Number.isFinite(n)) out.push(`pp:${canonicalNumberKey(n)}`);
+    if (Number.isFinite(n)) {
+      out.push({ key: `pp:${canonicalNumberKey(n)}`, numValue: n, index: m.index ?? 0 });
+    }
   }
   for (const m of text.matchAll(/(-?\d+(?:\.\d+)?)\s*(?:basis\s+points?|bps?)\b/gi)) {
     const n = Number(m[1]);
-    if (Number.isFinite(n)) out.push(`bps:${canonicalNumberKey(n)}`);
+    if (Number.isFinite(n)) {
+      out.push({ key: `bps:${canonicalNumberKey(n)}`, numValue: n, index: m.index ?? 0 });
+    }
   }
   const spelledPctPattern =
     /\b((?:half\s+(?:a|an)|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|point|and)(?:[\s-]+(?:a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|point|and))*)\s+(?:percent|pct|percentage\s+points?|basis\s+points?)\b/gi;
@@ -510,9 +522,13 @@ function extractPercents(text: string): string[] {
     if (val === null) continue;
     const raw = m[0].toLowerCase();
     const kind = raw.includes('basis') ? 'bps' : raw.includes('point') ? 'pp' : 'pct';
-    out.push(`${kind}:${canonicalNumberKey(val)}`);
+    out.push({ key: `${kind}:${canonicalNumberKey(val)}`, numValue: val, index: m.index ?? 0 });
   }
   return out;
+}
+
+function extractPercents(text: string): string[] {
+  return extractPercentMentions(text).map((m) => m.key);
 }
 
 function extractTimelineDurations(text: string): string[] {
@@ -632,7 +648,7 @@ const UNGROUNDED_OVERDUE_CLAIM_PATTERNS: RegExp[] = [
 ];
 
 const TASK_STATUS_ASSERTION_PATTERNS: RegExp[] = [
-  /\b(EX-\d+)\b[^.;:?!]{0,45}?\b(?:is|status(?:\s+is)?|marked(?:\s+as)?|currently|remains?|shown\s+as|reported\s+as)\s+(On Track|At Risk|Blocked|Completed|overdue|past due)\b/gi,
+  /\b(EX-\d+)\b[^.;:?!]{0,45}?\b(?:is|are|was|were|status(?:\s+is)?|marked(?:\s+as)?|currently|remains?|shown\s+as|reported\s+as)\s+(On Track|At Risk|Blocked|Completed|overdue|past due)\b/gi,
   /\b(On Track|At Risk|Blocked|Completed|overdue|past due)\b[^.;:?!]{0,35}?\b(EX-\d+)\b/gi,
 ];
 
@@ -646,7 +662,7 @@ const ALL_COMPLETED_CLAIM_PATTERNS: RegExp[] = [
 ];
 
 const TASK_PROGRESS_ASSERTION_PATTERNS: RegExp[] = [
-  /\b(EX-\d+)\b[^.;:?!]{0,45}?\b(?:at|is|progress(?:\s+is)?(?:\s+at)?|progress\s+of|reached|shows)\s+(\d{1,3})%(?!\d)/gi,
+  /\b(EX-\d+)\b[^.;:?!]{0,45}?\b(?:at|is|are|progress(?:\s+is)?(?:\s+at)?|progress\s+of|reached|shows)\s+(\d{1,3})%(?!\d)/gi,
   /\b(\d{1,3})%(?!\d)\s*(?:progress|completion|complete)\b[^.;:?!]{0,35}?\b(EX-\d+)\b/gi,
 ];
 
@@ -786,11 +802,61 @@ function buildExecutionGroundingCorpus(params: {
   }
 
   const percents = new Set<string>(extractPercents(corpus));
+  const remainingPercents = new Set<string>();
+  for (const ex of executionItems) {
+    if (ex.progress > 0 && ex.progress < 100) {
+      remainingPercents.add(`pct:${canonicalNumberKey(100 - ex.progress)}`);
+    }
+  }
   const durations = new Set<string>(extractTimelineDurations(corpus));
   const multipliers = new Set<string>(extractMultipliers(corpus));
   const quantities = new Set<string>(extractQuantities(corpus));
   const dateTokens = extractDateTokens(corpus).map((d) => d.toLowerCase().replace(/\s+/g, ' ').trim());
   const dates = new Set<string>(dateTokens);
+
+  // Expand supplied quarter ranges (e.g. "Q1-Q2 2027") into individual grounded quarters ("q1 2027", "q2 2027").
+  for (const qRange of corpus.matchAll(/\bQ([1-4])\s*-\s*Q([1-4])\s*((?:['’]?\d{2,4}|FY\s*\d{2,4}))\b/gi)) {
+    const startQ = Number(qRange[1]);
+    const endQ = Number(qRange[2]);
+    const yearSuffix = qRange[3].toLowerCase().replace(/\s+/g, ' ').trim();
+    if (startQ <= endQ) {
+      for (let q = startQ; q <= endQ; q += 1) {
+        dates.add(`q${q} ${yearSuffix}`);
+      }
+    }
+  }
+
+  // Expand supplied ISO YYYY-MM-DD dates into matching calendar month/day representations.
+  const MONTH_NAMES: Array<[string, string[]]> = [
+    ['january', ['jan']],
+    ['february', ['feb']],
+    ['march', ['mar']],
+    ['april', ['apr']],
+    ['may', []],
+    ['june', ['jun']],
+    ['july', ['jul']],
+    ['august', ['aug']],
+    ['september', ['sep', 'sept']],
+    ['october', ['oct']],
+    ['november', ['nov']],
+    ['december', ['dec']],
+  ];
+  for (const isoMatch of corpus.matchAll(/\b((?:19|20)\d{2})-(\d{2})-(\d{2})\b/g)) {
+    const year = isoMatch[1];
+    const monthNum = Number(isoMatch[2]);
+    const dayNum = Number(isoMatch[3]);
+    if (monthNum >= 1 && monthNum <= 12 && dayNum >= 1 && dayNum <= 31) {
+      const [fullMonth, abbrevs] = MONTH_NAMES[monthNum - 1];
+      for (const mName of [fullMonth, ...abbrevs]) {
+        dates.add(`${mName} ${year}`);
+        dates.add(`${mName}. ${year}`);
+        dates.add(`${mName} ${dayNum}, ${year}`);
+        dates.add(`${mName}. ${dayNum}, ${year}`);
+        dates.add(`${mName} ${dayNum} ${year}`);
+        dates.add(`${mName}. ${dayNum} ${year}`);
+      }
+    }
+  }
 
   const bareYears = new Set<string>();
   for (const tok of dateTokens) {
@@ -833,6 +899,7 @@ function buildExecutionGroundingCorpus(params: {
     currencyByUnit,
     currencyAnyUnit,
     percents,
+    remainingPercents,
     durations,
     multipliers,
     quantities,
@@ -851,8 +918,22 @@ function buildExecutionGroundingCorpus(params: {
   };
 }
 
+interface ExecutionGroundingTextItem {
+  text: string;
+  completedTaskContext?: boolean;
+}
+
+function getSentenceSlice(text: string, matchIndex: number): string {
+  const before = text.slice(0, matchIndex);
+  const start = Math.max(before.lastIndexOf('.'), before.lastIndexOf('!'), before.lastIndexOf('?'), before.lastIndexOf('\n')) + 1;
+  const after = text.slice(matchIndex);
+  const endOffset = after.search(/[.!?\n]/);
+  const end = endOffset >= 0 ? matchIndex + endOffset : text.length;
+  return text.slice(start, end);
+}
+
 function checkExecutionGrounding(
-  texts: string[],
+  entries: Array<string | ExecutionGroundingTextItem>,
   params: {
     problem: BrainProblemInput;
     selectedOption: DecisionOptionInput | null;
@@ -864,7 +945,9 @@ function checkExecutionGrounding(
 ): void {
   const g = buildExecutionGroundingCorpus(params);
 
-  for (const rawText of texts) {
+  for (const rawEntry of entries) {
+    const rawText = typeof rawEntry === 'string' ? rawEntry : rawEntry.text;
+    const completedTaskContext = typeof rawEntry === 'string' ? false : Boolean(rawEntry.completedTaskContext);
     const text = normalizeForGrounding(rawText);
 
     for (const m of extractCurrencyMentions(text)) {
@@ -879,10 +962,16 @@ function checkExecutionGrounding(
       }
     }
 
-    for (const p of extractPercents(text)) {
-      if (!g.percents.has(p)) {
-        rules.push('UNGROUNDED_PERCENTAGE');
-        break;
+    for (const p of extractPercentMentions(text)) {
+      if (!g.percents.has(p.key)) {
+        const around = text.slice(Math.max(0, p.index - 40), p.index + 40).toLowerCase();
+        const isAllowedRemainder =
+          g.remainingPercents.has(p.key) &&
+          /\b(?:remaining|left|to\s+go|to\s+complete|shortfall)\b/i.test(around);
+        if (!isAllowedRemainder) {
+          rules.push('UNGROUNDED_PERCENTAGE');
+          break;
+        }
       }
     }
 
@@ -956,8 +1045,35 @@ function checkExecutionGrounding(
         const rawStatus = (isCodeFirst ? match[2] : match[1]).trim();
         const task = g.suppliedTaskByCode.get(code);
         if (!task) continue;
-        if (match.index !== undefined && isNegatedGuaranteeBefore(text, match.index)) {
+        const matchIdx = match.index ?? 0;
+        if (isNegatedGuaranteeBefore(text, matchIdx)) {
           continue;
+        }
+        const matchedText = match[0];
+        if (isCodeFirst) {
+          // Do not bridge across a second distinct EX- code or multi-clause boundary
+          const innerCodes = matchedText.match(/\bEX-\d+\b/gi) ?? [];
+          if (innerCodes.length > 1) continue;
+        } else {
+          // Reverse (<Status> ... EX-###): do not jump across conjunctions/commas or post-copula phrases from prior clauses
+          const gapStart = matchedText.indexOf(rawStatus) + rawStatus.length;
+          const gapEnd = matchedText.toUpperCase().lastIndexOf(code);
+          const gap = gapEnd > gapStart ? matchedText.slice(gapStart, gapEnd) : '';
+          if (/[,()]|\b(?:and|or|while|but|whereas|yet|although|though)\b/i.test(gap)) {
+            continue;
+          }
+          const prefixBeforeStatus = text.slice(Math.max(0, matchIdx - 48), matchIdx).toLowerCase();
+          if (
+            /\b(?:is|are|was|were|remains?|currently|marked\s+as|status(?:\s+is)?|shown\s+as|reported\s+as)\s+(?:currently\s+)?$/i.test(
+              prefixBeforeStatus
+            )
+          ) {
+            continue;
+          }
+          const sameClausePrefix = prefixBeforeStatus.split(/[.;:?!\n]/).pop() ?? '';
+          if (/\bEX-\d+\b/i.test(sameClausePrefix)) {
+            continue;
+          }
         }
         const normAsserted = rawStatus.toLowerCase();
         if (normAsserted === 'overdue' || normAsserted === 'past due') {
@@ -1012,8 +1128,17 @@ function checkExecutionGrounding(
         const rawPct = isCodeFirst ? match[2] : match[1];
         const task = g.suppliedTaskByCode.get(code);
         if (!task) continue;
-        if (match.index !== undefined && isNegatedOrModalBefore(text, match.index)) {
+        const matchIdx = match.index ?? 0;
+        if (isNegatedOrModalBefore(text, matchIdx)) {
           continue;
+        }
+        if (isCodeFirst) {
+          const innerCodes = match[0].match(/\bEX-\d+\b/gi) ?? [];
+          if (innerCodes.length > 1) continue;
+        } else {
+          const prefixBeforePct = text.slice(Math.max(0, matchIdx - 28), matchIdx).toLowerCase();
+          if (/\b(?:remaining|left|shortfall)\b/.test(prefixBeforePct)) continue;
+          if (/[,()]|\b(?:and|or|while|but|whereas)\b/i.test(match[0])) continue;
         }
         const pctNum = Number(rawPct);
         if (Number.isFinite(pctNum) && pctNum !== task.progress) {
@@ -1034,11 +1159,28 @@ function checkExecutionGrounding(
       }
     }
 
-    for (const basePattern of UNVERIFIED_COMPLETION_CLAIM_PATTERNS) {
+    for (let patIdx = 0; patIdx < UNVERIFIED_COMPLETION_CLAIM_PATTERNS.length; patIdx += 1) {
+      const basePattern = UNVERIFIED_COMPLETION_CLAIM_PATTERNS[patIdx];
       const regex = new RegExp(basePattern.source, 'gi');
       for (const match of text.matchAll(regex)) {
-        if (match.index !== undefined && isNegatedGuaranteeBefore(text, match.index)) {
+        const matchIdx = match.index ?? 0;
+        if (isNegatedGuaranteeBefore(text, matchIdx)) {
           continue;
+        }
+        // Patterns 2 & 3 assert an item is already completed: allow when the context is
+        // specifically a task whose supplied status is 'Completed' (or a sentence naming only Completed EX- codes).
+        if (patIdx >= 2) {
+          if (completedTaskContext) {
+            continue;
+          }
+          const sentence = getSentenceSlice(text, matchIdx);
+          const sentenceCodes = sentence.match(EXECUTION_CODE_REF_PATTERN) ?? [];
+          if (
+            sentenceCodes.length > 0 &&
+            sentenceCodes.every((c) => g.suppliedTaskByCode.get(c.toUpperCase())?.status === 'Completed')
+          ) {
+            continue;
+          }
         }
         rules.push('UNGROUNDED_COMPLETION_CLAIM');
         break;
@@ -1136,10 +1278,17 @@ export function validateAndAssembleExecutionResponse(params: {
     return { ok: false, ruleCodes: ['OUTPUT_TOO_LARGE'] };
   }
   const trimmed = rawOutputText.trim();
+  let jsonText = trimmed;
+  if (jsonText.startsWith('```')) {
+    const fenced = jsonText.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+    if (fenced) {
+      jsonText = fenced[1].trim();
+    }
+  }
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(trimmed);
+    parsed = JSON.parse(jsonText);
   } catch {
     return { ok: false, ruleCodes: ['INVALID_JSON'] };
   }
@@ -1192,6 +1341,7 @@ export function validateAndAssembleExecutionResponse(params: {
       : Math.round(executionItems.reduce((sum, e) => sum + e.progress, 0) / totalTasksCount);
 
   const execMap = new Map(executionItems.map((e) => [e.id, e]));
+  const execByCode = new Map(executionItems.map((e) => [e.code.trim().toUpperCase(), e]));
   const allowedCodeSet = new Set([
     ...executionItems.map((e) => e.code.toUpperCase()),
     ...existingRisks.map((r) => r.code.toUpperCase()),
@@ -1211,17 +1361,19 @@ export function validateAndAssembleExecutionResponse(params: {
         rules.push('INVALID_TASK_ASSESSMENT_ITEM');
         break;
       }
-      if (typeof entry.executionItemId !== 'string' || !execMap.has(entry.executionItemId)) {
+      const rawId = typeof entry.executionItemId === 'string' ? entry.executionItemId.trim() : '';
+      const supplied =
+        (typeof entry.executionItemId === 'string' ? execMap.get(entry.executionItemId) : undefined) ??
+        (rawId ? execByCode.get(rawId.toUpperCase()) : undefined);
+      if (!supplied) {
         rules.push('UNKNOWN_EXECUTION_ITEM_ID');
         break;
       }
-      if (seenExecIds.has(entry.executionItemId)) {
+      if (seenExecIds.has(supplied.id)) {
         rules.push('DUPLICATE_TASK_ASSESSMENT');
         break;
       }
-      seenExecIds.add(entry.executionItemId);
-
-      const supplied = execMap.get(entry.executionItemId)!;
+      seenExecIds.add(supplied.id);
       if (
         typeof entry.outcomeAlignmentAssessment !== 'string' ||
         !ALIGNMENT_LEVELS.has(entry.outcomeAlignmentAssessment)
@@ -1526,28 +1678,31 @@ export function validateAndAssembleExecutionResponse(params: {
     return { ok: false, ruleCodes: Array.from(new Set(rules)) };
   }
 
-  const allAiTexts: string[] = [
-    inputCompletenessBasis,
-    executionSummaryNote,
-    ...taskAssessments.flatMap((t) => [
-      t.progressVsOutcomeNote,
-      ...t.clarityGaps,
-      t.blockerOrRiskNote,
-      t.suggestedAdjustment,
-    ]),
-    ...dependencyObservations.flatMap((d) => [d.observation, d.sequencingNote]),
-    ...blockersAndGaps.map((b) => b.description),
+  const allAiTexts: ExecutionGroundingTextItem[] = [
+    { text: inputCompletenessBasis },
+    { text: executionSummaryNote },
+    ...taskAssessments.flatMap((t) => {
+      const completedTaskContext = t.currentStatus === 'Completed';
+      return [
+        { text: t.progressVsOutcomeNote, completedTaskContext },
+        ...t.clarityGaps.map((text) => ({ text, completedTaskContext })),
+        { text: t.blockerOrRiskNote, completedTaskContext },
+        { text: t.suggestedAdjustment, completedTaskContext },
+      ];
+    }),
+    ...dependencyObservations.flatMap((d) => [{ text: d.observation }, { text: d.sequencingNote }]),
+    ...blockersAndGaps.map((b) => ({ text: b.description })),
     ...suggestedNextActions.flatMap((s) => [
-      s.workstream,
-      s.title,
-      s.dependency,
-      s.expectedOutcome,
-      s.rationale,
-      s.groundingNote,
+      { text: s.workstream },
+      { text: s.title },
+      { text: s.dependency },
+      { text: s.expectedOutcome },
+      { text: s.rationale },
+      { text: s.groundingNote },
     ]),
-    ...missingEvidence.flatMap((m) => [m.gap, m.whyItMatters]),
-    ...clarifyingQuestions.flatMap((q) => [q.question, q.purpose]),
-    ...limitations,
+    ...missingEvidence.flatMap((m) => [{ text: m.gap }, { text: m.whyItMatters }]),
+    ...clarifyingQuestions.flatMap((q) => [{ text: q.question }, { text: q.purpose }]),
+    ...limitations.map((text) => ({ text })),
   ];
 
   checkExecutionGrounding(

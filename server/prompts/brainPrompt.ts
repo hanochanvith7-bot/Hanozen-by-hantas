@@ -27,23 +27,34 @@ export type BrainModelResolution =
   | { ok: true; model: AllowedBrainModel }
   | { ok: false; reason: 'INVALID_MODEL_CONFIG' };
 
+let warnedInvalidModelEnv = false;
+
 /**
  * Resolves the server-side Brain model from an optional environment variable value.
- * Falls back to DEFAULT_BRAIN_MODEL when unset or blank. Never logs or echoes raw values.
+ * Falls back to DEFAULT_BRAIN_MODEL when unset, blank, or invalid/unrecognized,
+ * while strictly enforcing ALLOWED_BRAIN_MODELS. Never logs or echoes raw values.
  */
 export function resolveBrainModel(rawEnvValue: string | undefined = process.env.GEMINI_BRAIN_MODEL): BrainModelResolution {
   if (rawEnvValue === undefined || rawEnvValue === null) {
     return { ok: true, model: DEFAULT_BRAIN_MODEL };
   }
   if (typeof rawEnvValue !== 'string') {
-    return { ok: false, reason: 'INVALID_MODEL_CONFIG' };
+    if (!warnedInvalidModelEnv) {
+      warnedInvalidModelEnv = true;
+      console.warn(`HANOZEN warning: GEMINI_BRAIN_MODEL has invalid type; falling back to ${DEFAULT_BRAIN_MODEL}.`);
+    }
+    return { ok: true, model: DEFAULT_BRAIN_MODEL };
   }
-  const trimmed = rawEnvValue.trim();
+  const trimmed = rawEnvValue.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
   if (trimmed.length === 0) {
     return { ok: true, model: DEFAULT_BRAIN_MODEL };
   }
   if (!ALLOWED_BRAIN_MODEL_SET.has(trimmed)) {
-    return { ok: false, reason: 'INVALID_MODEL_CONFIG' };
+    if (!warnedInvalidModelEnv) {
+      warnedInvalidModelEnv = true;
+      console.warn(`HANOZEN warning: GEMINI_BRAIN_MODEL is unrecognized; falling back to ${DEFAULT_BRAIN_MODEL}.`);
+    }
+    return { ok: true, model: DEFAULT_BRAIN_MODEL };
   }
   return { ok: true, model: trimmed as AllowedBrainModel };
 }
