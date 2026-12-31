@@ -451,30 +451,99 @@ function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function isNegatedOrModalBefore(text: string, matchIndex: number): boolean {
-  const rawPrefix = text.slice(Math.max(0, matchIndex - 52), matchIndex).toLowerCase();
-  const clauseStart = Math.max(
+function extractActiveClausePrefix(text: string, matchIndex: number): string {
+  const rawPrefix = text.slice(Math.max(0, matchIndex - 160), matchIndex).toLowerCase();
+  const hardBoundary = Math.max(
     rawPrefix.lastIndexOf('.'),
     rawPrefix.lastIndexOf('!'),
     rawPrefix.lastIndexOf('?'),
-    rawPrefix.lastIndexOf(';')
+    rawPrefix.lastIndexOf(';'),
+    rawPrefix.lastIndexOf(':')
   );
-  const prefix = clauseStart >= 0 ? rawPrefix.slice(clauseStart + 1) : rawPrefix;
-  return (
-    /\b(?:not|never|no|without|neither|nor|cannot|can't|won't|would|could|should|might|may|will|can|must|to|whether|if|unless|be|been\s+not|not\s+been|never\s+been|unable\s+to\s+be|need(?:s|ed)?\s+to|required\s+to|help|review)\s+(?:the\s+)?$/.test(
+  let prefix = hardBoundary >= 0 ? rawPrefix.slice(hardBoundary + 1) : rawPrefix;
+
+  // Strip a leading concessive or prepositional phrase before a comma
+  // (e.g., "Although no data was available, the report was independently audited"
+  // or "Without delay, I have verified the attached report").
+  const trimmedStart = prefix.trimStart();
+  if (/^(?:although|though|while|whereas|even\s+though|despite|in\s+spite\s+of|without)\b/.test(trimmedStart)) {
+    const commaIdx = trimmedStart.indexOf(',');
+    if (commaIdx >= 0) {
+      prefix = trimmedStart.slice(commaIdx + 1);
+    }
+  }
+
+  // Reset after coordinating/contrast clause boundaries so a negation in a prior
+  // clause (e.g., "No risk was found, and figures were independently audited")
+  // cannot mask an affirmative claim in the following clause.
+  // Require a comma before "yet" so "have not yet been" is never split.
+  const clauseSplitPattern =
+    /(?:,\s*(?:and|but|yet|however|while|whereas|although|though|nevertheless|nonetheless|instead|because|since|so|therefore|thus|only|except|still|already)\b|\b(?:but|however|whereas|although|though)\b)/gi;
+  let lastSplitEnd = -1;
+  let lastSplitWord = '';
+  for (const m of prefix.matchAll(clauseSplitPattern)) {
+    if (m.index !== undefined) {
+      lastSplitEnd = m.index + m[0].length;
+      lastSplitWord = m[0].replace(/^,\s*/, '').toLowerCase();
+    }
+  }
+  if (lastSplitEnd >= 0) {
+    let afterSplit = prefix.slice(lastSplitEnd);
+    // If the split introduced a mid-sentence concessive clause followed by a comma,
+    // discard that entire subordinate clause as well.
+    if (/^(?:although|though|while|whereas)$/.test(lastSplitWord)) {
+      const subCommaIdx = afterSplit.indexOf(',');
+      if (subCommaIdx >= 0) {
+        afterSplit = afterSplit.slice(subCommaIdx + 1);
+      }
+    }
+    prefix = afterSplit;
+  }
+
+  return prefix;
+}
+
+function isNegatedOrModalBefore(text: string, matchIndex: number): boolean {
+  const prefix = extractActiveClausePrefix(text, matchIndex);
+  const directNegation =
+    /\b(?:not|never|no|without|neither|nor|cannot|can't|won't|would|could|should|might|may|will|can|must|to|whether|if|unless|be|being|been\s+not|not\s+been|never\s+been|not\s+yet\s+been|unable\s+to\s+be|need(?:s|ed)?\s+to|required\s+to|help|review)\s+(?:the\s+)?$/.test(
       prefix
     ) ||
-    /\b(?:has|have|had|was|were|is|are)\s+(?:not|never)(?:\s+been)?\s+(?:independently|externally)?\s*$/.test(
+    /\b(?:has|have|had|was|were|is|are|remain|remains|remained)\s+(?:not|never)(?:\s+yet)?(?:\s+been)?\s+(?:(?:independently|externally|formally|separately)(?:\s+or\s+(?:independently|externally|formally|separately))?\s+)?$/.test(
       prefix
     ) ||
-    /\b(?:not|never|neither)(?:\s+been)?\s+(?:(?:read|opened|reviewed|checked|inspected|audited|verified|validated|confirmed|accessed|provided|available|supplied)\s+)+(?:or|nor)\s+(?:been\s+)?$/.test(
+    /\b(?:not|never|neither)(?:\s+been)?\s+(?:(?:read|opened|reviewed|checked|inspected|audited|verified|validated|confirmed|accessed|provided|available|supplied|externally|independently)\s+)+(?:or|nor)\s+(?:been\s+)?$/.test(
       prefix
+    );
+  if (directNegation) {
+    return true;
+  }
+
+  // Handle genuine passive negative-subject disclaimers such as:
+  // "No external financial benchmarks or market indices were independently audited."
+  // "None of the underlying evidence sources have been externally validated."
+  const trimmed = prefix.trimStart();
+  const passiveNegatedSubject =
+    /^(?:(?:and|or|also|furthermore|additionally|importantly|note(?:\s+that)?)\s+)?(?:no(?!\s+(?:wonder|doubt|matter)\b)|none(?:\s+of(?:\s+the)?)?|neither(?:\s+of(?:\s+the)?)?)\b([a-z0-9,'"()\-/\s&]{1,120}?)\b(?:was|were|is|are|has\s+been|have\s+been|had\s+been|been|being)\s+(?:(?:independently|externally|formally|separately)(?:\s+or\s+(?:independently|externally|formally|separately))?\s+)?$/.exec(
+      trimmed
+    );
+  if (!passiveNegatedSubject) {
+    return false;
+  }
+  const subjectSpan = passiveNegatedSubject[1] ?? '';
+  // Reject intervening nested-clause markers, polarity flips, or finite/affirmative verbs.
+  if (
+    /\b(?:that|which|who|where|when|but|however|yet|except|although|though|while|whereas|since|because|only|still|already|was|were|is|are|has|have|had|did|does|do|confirmed|verified|audited|validated|showed|indicated|proved|found)\b/.test(
+      subjectSpan
     )
-  );
+  ) {
+    return false;
+  }
+  return true;
 }
 
 const CLAIMED_DOC_READ_PATTERNS: RegExp[] = [
-  /\b(?:i|we)\s+(?:have\s+)?(?:read|opened|reviewed|checked|inspected|audited|verified|analyzed)\s+(?:the\s+|your\s+|attached\s+|uploaded\s+)?(?:document|file|sheet|spreadsheet|report|log|ledger|dataset|record|source|evidence|export|pdf|csv)\b/gi,
+  /\b(?:i|we)\s+(?:have\s+)?(?:read|opened|reviewed|checked|inspected|audited|verified|analyzed)\s+(?:(?:the|your|attached|uploaded)\s+)*(?:document|file|sheet|spreadsheet|report|log|ledger|dataset|record|source|evidence|export|pdf|csv)\b/gi,
   /\b(?:industry\s+benchmarks?|market\s+research|external\s+research|external\s+studies|analyst\s+reports?|internal\s+records?|published\s+studies|peer\s+studies|surveys?)\s+(?:show|shows|confirm|confirms|indicate|indicates|demonstrate|demonstrates|found|report|reports|prove|proves)\b/gi,
   /\b(?:records|logs|the\s+report|the\s+sheet|the\s+ledger|the\s+audit|the\s+document)\s+(?:show|shows|confirm|confirms|prove|proves|verify|verifies)\b/gi,
   /\b(?:according\s+to|as\s+shown\s+in|per)\s+(?:the\s+)?(?:attached|uploaded|underlying|external|industry|market)\s+(?:document|report|sheet|log|ledger|benchmark|study|research|records?|data)\b/gi,
@@ -508,12 +577,13 @@ function buildDecisionGroundingCorpus(problem: BrainProblemInput, options: Decis
     parts.push(`$${problem.estimatedImpactUsd}`);
   }
   for (const opt of options) {
+    const netUsd = opt.projectedValueUsd - opt.estimatedCostUsd;
     parts.push(
       opt.label,
       opt.summary,
       `$${opt.estimatedCostUsd}`,
       `$${opt.projectedValueUsd}`,
-      `$${opt.projectedValueUsd - opt.estimatedCostUsd}`,
+      netUsd < 0 ? `-$${Math.abs(netUsd)}` : `$${netUsd}`,
       `${opt.timeToValueWeeks} weeks`,
       opt.riskExposure,
       opt.resourceDemand,
@@ -537,7 +607,9 @@ function buildDecisionGroundingCorpus(problem: BrainProblemInput, options: Decis
   const percents = new Set<string>(extractPercents(corpus));
   const durations = new Set<string>(extractTimelineDurations(corpus));
   const multipliers = new Set<string>(extractMultipliers(corpus));
-  const dateTokens = extractDateTokens(corpus).map((d) => d.toLowerCase().replace(/\s+/g, ' ').trim());
+  const dateTokens = extractDateTokens(corpus).map((d) =>
+    d.toLowerCase().replace(/\s+/g, ' ').trim().replace(/^fy\s+(?=['']?\d)/, 'fy')
+  );
   const dates = new Set<string>(dateTokens);
 
   // Expand supplied quarter ranges (e.g. "Q1-Q2 2027") into individual grounded quarters ("q1 2027", "q2 2027").
@@ -680,7 +752,7 @@ function checkDecisionGrounding(
 
     // 5. Dates & periods (strict token match — no loose substring bleed)
     for (const d of extractDateTokens(text)) {
-      const norm = d.toLowerCase().replace(/\s+/g, ' ').trim();
+      const norm = d.toLowerCase().replace(/\s+/g, ' ').trim().replace(/^fy\s+(?=['']?\d)/, 'fy');
       const isBareYear = /^(?:19|20)\d{2}$/.test(norm);
       if (isBareYear) {
         if (!g.bareYears.has(norm)) {
